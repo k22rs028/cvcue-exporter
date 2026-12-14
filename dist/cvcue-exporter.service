@@ -1,0 +1,46 @@
+[Unit]
+Description=Prometheus exporter for Arista CV-CUE Wi-Fi
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+# イベントログの既定の置き場所（設定ファイルで上書きできる）
+Environment=CVCUE_EVENT_LOG=/var/lib/cvcue-exporter/events.jsonl
+# 設定ファイルは systemd（root）が読んでから権限を落とすので、0600 のままでよい
+EnvironmentFile=/etc/cvcue-exporter/cvcue-exporter.env
+ExecStart=/usr/bin/cvcue-exporter
+Restart=on-failure
+RestartSec=10s
+
+# 専用ユーザーを自動で作って動かす。/var/lib/cvcue-exporter だけ書き込める
+DynamicUser=yes
+StateDirectory=cvcue-exporter
+UMask=0077
+
+# 権限をしぼる
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

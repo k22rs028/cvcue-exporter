@@ -1,0 +1,45 @@
+[package]
+name = "cvcue-exporter"
+version = "0.1.0"
+edition = "2021"
+description = "Prometheus exporter for Arista CV-CUE (CloudVision Cognitive Unified Edge) Wi-Fi"
+license = "MIT"
+readme = "README.md"
+keywords = ["prometheus", "exporter", "wifi", "arista", "cv-cue"]
+categories = ["command-line-utilities", "network-programming"]
+
+[dependencies]
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "macros", "signal", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+
+# .deb パッケージ（cargo-deb）
+[package.metadata.deb]
+maintainer = "takumikou"
+copyright = "2026, takumikou"
+extended-description = """\
+Polls the Arista CV-CUE REST API and exposes APs, radios, SSIDs, \
+aggregated client statistics, nearby APs, device logs, events and \
+network health as Prometheus metrics. Unofficial; not affiliated with Arista Networks."""
+section = "net"
+priority = "optional"
+assets = [
+    ["target/release/cvcue-exporter", "usr/bin/", "755"],
+    [".env.example", "etc/cvcue-exporter/cvcue-exporter.env", "600"],
+    ["README.md", "usr/share/doc/cvcue-exporter/README.md", "644"],
+    ["LICENSE", "usr/share/doc/cvcue-exporter/LICENSE", "644"],
+]
+conf-files = ["/etc/cvcue-exporter/cvcue-exporter.env"]
+# 設定ファイルを書く前に起動しても失敗するだけなので、インストール時には有効にしない
+systemd-units = { unit-name = "cvcue-exporter", unit-scripts = "dist", enable = false, start = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
