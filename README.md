@@ -51,7 +51,7 @@ Arista CV-CUE の REST API から、AP・無線・クライアントの状態と
 ### .deb パッケージ（Debian / Ubuntu）
 
 ```sh
-curl -LO https://github.com/<owner>/cvcue-exporter/releases/latest/download/cvcue-exporter_amd64.deb
+curl -LO https://github.com/k22rs028/cvcue-exporter/releases/latest/download/cvcue-exporter_amd64.deb
 sudo apt install ./cvcue-exporter_amd64.deb
 ```
 
@@ -80,7 +80,7 @@ sudo systemctl enable --now cvcue-exporter
 ### tar.gz（ほかのディストリビューション）
 
 ```sh
-curl -LO https://github.com/<owner>/cvcue-exporter/releases/latest/download/cvcue-exporter_linux_amd64.tar.gz
+curl -LO https://github.com/k22rs028/cvcue-exporter/releases/latest/download/cvcue-exporter_linux_amd64.tar.gz
 tar xzf cvcue-exporter_linux_amd64.tar.gz
 cd cvcue-exporter_linux_amd64
 sudo install -m 0755 cvcue-exporter /usr/bin/

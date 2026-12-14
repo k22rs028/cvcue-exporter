@@ -2,7 +2,7 @@
 # .deb パッケージと、静的リンクのバイナリを tar.gz にしたものを Releases に置く。
 #
 # ファイル名にバージョンを入れていないので、いつでも次の URL で最新版が取れる。
-#   https://github.com/<owner>/cvcue-exporter/releases/latest/download/cvcue-exporter_amd64.deb
+#   https://github.com/k22rs028/cvcue-exporter/releases/latest/download/cvcue-exporter_amd64.deb
 name: release
 
 on:
