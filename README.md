@@ -1,73 +1,75 @@
 # cvcue-exporter
 
-Prometheus exporter for Arista CV-CUE (CloudVision Cognitive Unified Edge) Wi-Fi.
-It polls the CV-CUE REST API and exposes APs, radios, SSIDs, aggregated client statistics, nearby APs, device logs, events and network health.
+English | [日本語](README.ja.md)
 
-Arista CV-CUE の REST API から、AP・無線・クライアントの状態とイベントを取得し、Prometheus 形式で公開する exporter。
+A Prometheus exporter for **Arista CV-CUE** (CloudVision CUE / Cognitive Unified Edge) Wi-Fi.
+
+cvcue-exporter is a CV-CUE exporter written in Rust.
+It polls the CV-CUE REST API and exposes access points (APs), radios, SSIDs, aggregated client statistics, nearby APs, device logs, events and network health as Prometheus metrics.
+It works with both the cloud-hosted CV-CUE (API keys from Launchpad) and on-premises CV-CUE (local user login).
 
 > [!NOTE]
-> Arista Networks の公式ツールではない。
 > This is an unofficial tool and is not affiliated with Arista Networks.
 
-取得はバックグラウンドで一定間隔ごとに実行する。
-`/metrics` は最後に組み立てたテキストを返すだけなので、Prometheus がスクレイプしても CV-CUE の API は叩かない。
-常駐メモリは数 MB 程度（モック相手の計測で約 4MB）。
+The exporter polls the API in the background at a fixed interval.
+`/metrics` only returns the text built by the last poll, so a Prometheus scrape never hits the CV-CUE API.
+Resident memory is a few MB (about 4 MB against the mock API).
 
-クライアントの MAC アドレスはラベルにしない。
-端末が入れ替わるたびに系列が増え、Prometheus が重くなるため。
-クライアントの情報は、AP・バンド・SSID ごとに集計して出す。
+Client MAC addresses are never used as labels.
+Every new device would create new series, and Prometheus would get slower over time.
+Client information is aggregated per AP, band and SSID instead.
 
-## 使う API
+## APIs used
 
-| API | 間隔 | 用途 |
+| API | How often | Purpose |
 |---|---|---|
-| `POST /session` | セッションが切れたとき | ログイン（API キー、またはオンプレのユーザー名とパスワード） |
-| `GET /manageddevices/aps` | 毎回 | AP・無線・SSID・有線インターフェース（上流スイッチ、PoE） |
-| `GET /manageddevices/aps/radios` | 毎回 | チャネル利用率の内訳、設定のモード |
-| `GET /manageddevices/aps/wlans` | 毎回 | SSID プロファイルごとの接続数・通信量 |
-| `GET /clients?activestatus=true` | 毎回 | 接続中のクライアント一覧（集計に使う） |
-| `GET /aps?activestatus=true` | 毎回 | 電波で見えている AP（自前・外部・不正） |
-| `GET /troubleshooting/devicelogs` | 毎回 | AP のイベント（デバイスログ） |
-| `GET /events` | 毎回 | CV-CUE のイベント（セキュリティ・システム・性能・Wi-Fi） |
-| `GET /troubleshooting/networkhealth` | 10 回に 1 回 | ロケーションごとのネットワークヘルス（直近 1 時間） |
-| `GET /troubleshooting/clients/connectivitystats` | 10 回に 1 回 | クライアント接続の成功・失敗の内訳 |
-| `GET /locations/tree` | 10 回に 1 回 | ロケーション名 |
+| `POST /session` | When the session expires | Login (API key, or username and password on-premises) |
+| `GET /manageddevices/aps` | Every poll | APs, radios, SSIDs, wired interfaces (upstream switch, PoE) |
+| `GET /manageddevices/aps/radios` | Every poll | Channel utilization breakdown, configured modes |
+| `GET /manageddevices/aps/wlans` | Every poll | Clients and traffic per SSID profile |
+| `GET /clients?activestatus=true` | Every poll | Connected clients (used for aggregation) |
+| `GET /aps?activestatus=true` | Every poll | APs seen over the air (authorized, external, rogue) |
+| `GET /troubleshooting/devicelogs` | Every poll | AP events (device logs) |
+| `GET /events` | Every poll | CV-CUE events (security, system, performance, Wi-Fi) |
+| `GET /troubleshooting/networkhealth` | Every 10th poll | Network health per location (last hour) |
+| `GET /troubleshooting/clients/connectivitystats` | Every 10th poll | Client connection successes and failures |
+| `GET /locations/tree` | Every 10th poll | Location names |
 
-セッションは使い回す。
-401 / 403 / リダイレクトが返ったら、1 回だけ再ログインして取り直す。
-終了時（SIGTERM / Ctrl-C）にはログアウトする。
+The session is reused.
+On 401, 403 or a redirect, the exporter logs in again once and retries the request.
+It logs out on shutdown (SIGTERM or Ctrl-C).
 
-## 準備
+## Prerequisites
 
-1. CV-CUE の **SYSTEM > Advanced Settings > Base URLs for APIs** で、Configuration and Management API の base URL を確認する。
-2. クラウド版なら **Launchpad > Admin > Keys** で API キー（Key ID と Key Value）を発行する。
-   この exporter は読み取りしかしない。
-   なので、まずは閲覧だけの権限で試すとよい。
-3. オンプレ版はローカルユーザーのログイン ID とパスワードを使う。
-   自己署名証明書なら、その証明書を `CVCUE_CA_CERT` で指定する。
+1. In CV-CUE, open **SYSTEM > Advanced Settings > Base URLs for APIs** and note the base URL of the Configuration and Management API.
+2. For the cloud-hosted CV-CUE, create an API key (Key ID and Key Value) in **Launchpad > Admin > Keys**.
+   The exporter only reads data.
+   A read-only role is a good place to start.
+3. For on-premises CV-CUE, use the login ID and password of a local user.
+   If the server uses a self-signed certificate, point `CVCUE_CA_CERT` to it.
 
-## インストール
+## Installation
 
-### .deb パッケージ（Debian / Ubuntu）
+### .deb package (Debian / Ubuntu)
 
 ```sh
 curl -LO https://github.com/k22rs028/cvcue-exporter/releases/latest/download/cvcue-exporter_amd64.deb
 sudo apt install ./cvcue-exporter_amd64.deb
 ```
 
-ARM の機械（Raspberry Pi など）では `cvcue-exporter_arm64.deb` を使う。
-バイナリは静的リンクなので、ディストリビューションや glibc の版を問わず動く。
+On ARM machines (such as a Raspberry Pi), use `cvcue-exporter_arm64.deb`.
+The binary is statically linked, so it runs on any distribution regardless of the glibc version.
 
-パッケージで入るもの
+What the package installs:
 
-| 場所 | 中身 |
+| Path | Contents |
 |---|---|
-| `/usr/bin/cvcue-exporter` | 本体 |
-| `/etc/cvcue-exporter/cvcue-exporter.env` | 設定ファイル（0600。更新しても書き換えない） |
-| `/usr/lib/systemd/system/cvcue-exporter.service` | systemd のユニット |
+| `/usr/bin/cvcue-exporter` | The exporter |
+| `/etc/cvcue-exporter/cvcue-exporter.env` | Configuration file (mode 0600, kept on upgrade) |
+| `/usr/lib/systemd/system/cvcue-exporter.service` | systemd unit |
 
-インストールしただけでは起動しない。
-設定ファイルを書いてから有効にする。
+Installing the package does not start the service.
+Edit the configuration file first, then enable it.
 
 ```sh
 sudoedit /etc/cvcue-exporter/cvcue-exporter.env
@@ -75,9 +77,34 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now cvcue-exporter
 ```
 
-更新するときは、同じ 2 行で新しい `.deb` を入れて `sudo systemctl restart cvcue-exporter` する。
+To upgrade, install the new `.deb` with the same two commands and run `sudo systemctl restart cvcue-exporter`.
 
-### tar.gz（ほかのディストリビューション）
+### .rpm package (Rocky Linux / AlmaLinux / RHEL / Fedora)
+
+```sh
+curl -LO https://github.com/k22rs028/cvcue-exporter/releases/latest/download/cvcue-exporter.x86_64.rpm
+sudo dnf install ./cvcue-exporter.x86_64.rpm
+```
+
+On ARM machines, use `cvcue-exporter.aarch64.rpm`.
+The package installs the same files as the .deb, and does not start the service either.
+Edit the configuration file and enable the service with the same commands as above.
+
+- Upgrading with `dnf` restarts the service if it is running.
+- The configuration file is kept on upgrade.
+- Removing the package stops and disables the service.
+
+If Prometheus runs on another machine, open the port in firewalld.
+
+```sh
+sudo firewall-cmd --permanent --add-port=9910/tcp
+sudo firewall-cmd --reload
+```
+
+On Rocky Linux 8 (systemd 239), a few warnings about unknown options such as `ProtectClock` appear in the logs.
+systemd only skips hardening options it does not know, and the exporter works normally.
+
+### tar.gz (other distributions)
 
 ```sh
 curl -LO https://github.com/k22rs028/cvcue-exporter/releases/latest/download/cvcue-exporter_linux_amd64.tar.gz
@@ -89,80 +116,85 @@ sudo install -m 0600 .env.example /etc/cvcue-exporter/cvcue-exporter.env
 sudo install -m 0644 dist/cvcue-exporter.service /etc/systemd/system/
 ```
 
-そのあとは .deb と同じく、設定ファイルを書いて `systemctl enable --now cvcue-exporter` する。
+Then edit the configuration file and run `systemctl enable --now cvcue-exporter`, as with the .deb.
+On SELinux systems such as Rocky Linux, restore the file labels first.
 
-### ソースからビルド
+```sh
+sudo restorecon -Rv /usr/bin/cvcue-exporter /etc/cvcue-exporter /etc/systemd/system/cvcue-exporter.service
+```
+
+### Build from source
 
 ```sh
 cargo build --release
 ```
 
-バイナリは `target/release/cvcue-exporter` にできる。
-配置は tar.gz と同じ。
+The binary is written to `target/release/cvcue-exporter`.
+Install it the same way as the tar.gz.
 
-## 手元で動かす
+## Running locally
 
 ```sh
-cp .env.example .env     # 中身を書き換える
-cvcue-exporter           # ソースからなら ./target/release/cvcue-exporter
+cp .env.example .env     # then edit it
+cvcue-exporter           # or ./target/release/cvcue-exporter when built from source
 ```
 
-カレントディレクトリに `.env` があれば自動で読む。
-別の場所のファイルは `--env-file PATH` で指定する。
-同じ変数が環境変数にもあれば、環境変数のほうを使う。
+A `.env` file in the current directory is loaded automatically.
+Use `--env-file PATH` to load a file from somewhere else.
+If the same variable is also set in the environment, the environment wins.
 
-`http://<host>:9910/metrics` で確認できる。
-base URL の末尾に `/wifi/api` が無ければ自動で補う。
+Metrics are served at `http://<host>:9910/metrics`.
+If the base URL does not end with `/wifi/api`, it is appended automatically.
 
-## systemd での動き
+## Running with systemd
 
-ログは `journalctl -u cvcue-exporter -f` で見られる。
-イベントログは `/var/lib/cvcue-exporter/events.jsonl` に残る。
-設定を変えたら `sudo systemctl restart cvcue-exporter` で読み直す。
+Logs: `journalctl -u cvcue-exporter -f`.
+Event log: `/var/lib/cvcue-exporter/events.jsonl`.
+After changing the configuration, run `sudo systemctl restart cvcue-exporter`.
 
-設定ファイルは systemd の `EnvironmentFile=` で読ませている。
-systemd が root で読んでから権限を落とすので、ファイルは 0600 のままでよい。
-サービスは `DynamicUser=yes` で専用ユーザーを自動で作って動き、書き込めるのは `/var/lib/cvcue-exporter` だけ。
-ほかにも書き込みやシステムコールを制限してある（`systemd-analyze security` で 1.5 / OK）。
+The configuration file is read through systemd's `EnvironmentFile=`.
+systemd reads it as root before dropping privileges, so the file can stay at mode 0600.
+The service runs as a dynamically created user (`DynamicUser=yes`) and can only write to `/var/lib/cvcue-exporter`.
+Writes and system calls are restricted further (`systemd-analyze security` reports 1.5 / OK).
 
-## 設定
+## Configuration
 
-`.env` ファイルか環境変数で指定する。
-`.env` は 1 行に `KEY=VALUE` を 1 つ書く。
-値は `"` や `'` で囲んでもよい。
-行の途中にコメントは書けない（systemd の `EnvironmentFile=` と同じ書式にそろえるため）。
-`CVCUE_` で始まる知らない変数があれば、打ち間違いとして起動時に警告を出す。
+Set options in a `.env` file or as environment variables.
+A `.env` file has one `KEY=VALUE` per line.
+Values may be wrapped in `"` or `'`.
+Inline comments are not supported, to match the format of systemd's `EnvironmentFile=`.
+Unknown variables starting with `CVCUE_` are reported as likely typos at startup.
 
-| 変数 | 既定値 | 説明 |
+| Variable | Default | Description |
 |---|---|---|
-| `CVCUE_BASE_URL` | （必須） | API の base URL |
-| `CVCUE_KEY_ID` / `CVCUE_KEY_VALUE` | | クラウド版の API キー |
-| `CVCUE_USERNAME` / `CVCUE_PASSWORD` | | オンプレ版のユーザー |
-| `CVCUE_LISTEN` | `0.0.0.0:9910` | 待ち受けアドレス |
-| `CVCUE_POLL_INTERVAL` | `60` | API を取りに行く間隔（秒、10 以上） |
-| `CVCUE_HTTP_TIMEOUT` | `20` | 1 リクエストのタイムアウト（秒） |
-| `CVCUE_SESSION_TIMEOUT` | `3600` | セッションのアイドルタイムアウト（秒） |
-| `CVCUE_PAGE_SIZE` | `1000` | 1 ページあたりの件数 |
-| `CVCUE_LOCATION_ID` | なし | 特定のロケーション配下だけにしぼる |
-| `CVCUE_NODE_ID` | なし | クラスタ構成での子サーバの node ID |
-| `CVCUE_CID` | なし | キーが複数の顧客にまたがる場合の Customer ID |
-| `CVCUE_CA_CERT` | なし | 追加で信頼する CA 証明書（PEM） |
-| `CVCUE_HEALTH_DIVISOR` | `100` | AP の CPU / メモリ値を割る数（下の注意を参照） |
-| `CVCUE_CLIENT_IDENTIFIER` | `cvcue-exporter` | ログイン時に送る識別子 |
-| `CVCUE_FETCH_RADIO_STATS` | `true` | `aps/radios` を取るか |
-| `CVCUE_FETCH_WLANS` | `true` | `aps/wlans` を取るか |
-| `CVCUE_FETCH_CLIENTS` | `true` | クライアント一覧を取って集計するか |
-| `CVCUE_CLIENT_LIMIT` | `10000` | 取るクライアントの上限 |
-| `CVCUE_FETCH_DETECTED_APS` | `true` | 電波で見えている AP を数えるか |
-| `CVCUE_DETECTED_AP_LIMIT` | `5000` | 取る AP の上限 |
-| `CVCUE_FETCH_DEVICE_LOGS` | `true` | デバイスログを追うか |
-| `CVCUE_FETCH_EVENTS` | `true` | CV-CUE のイベントを追うか |
-| `CVCUE_FETCH_HEALTH` | `true` | ネットワークヘルスと接続の統計を取るか |
-| `CVCUE_EVENT_LOG` | なし | デバイスログとイベントを追記する JSON Lines ファイル |
+| `CVCUE_BASE_URL` | (required) | Base URL of the API |
+| `CVCUE_KEY_ID` / `CVCUE_KEY_VALUE` | | API key for the cloud-hosted CV-CUE |
+| `CVCUE_USERNAME` / `CVCUE_PASSWORD` | | User for on-premises CV-CUE |
+| `CVCUE_LISTEN` | `0.0.0.0:9910` | Listen address |
+| `CVCUE_POLL_INTERVAL` | `60` | Polling interval in seconds (10 or more) |
+| `CVCUE_HTTP_TIMEOUT` | `20` | Timeout per request in seconds |
+| `CVCUE_SESSION_TIMEOUT` | `3600` | Session idle timeout in seconds |
+| `CVCUE_PAGE_SIZE` | `1000` | Items per page |
+| `CVCUE_LOCATION_ID` | none | Limit to one location subtree |
+| `CVCUE_NODE_ID` | none | Node ID of a child server in a cluster |
+| `CVCUE_CID` | none | Customer ID when the key spans several customers |
+| `CVCUE_CA_CERT` | none | Extra CA certificate to trust (PEM) |
+| `CVCUE_HEALTH_DIVISOR` | `100` | Divisor for AP CPU / memory values (see below) |
+| `CVCUE_CLIENT_IDENTIFIER` | `cvcue-exporter` | Client identifier sent at login |
+| `CVCUE_FETCH_RADIO_STATS` | `true` | Fetch `aps/radios` |
+| `CVCUE_FETCH_WLANS` | `true` | Fetch `aps/wlans` |
+| `CVCUE_FETCH_CLIENTS` | `true` | Fetch and aggregate the client list |
+| `CVCUE_CLIENT_LIMIT` | `10000` | Maximum number of clients to fetch |
+| `CVCUE_FETCH_DETECTED_APS` | `true` | Count APs seen over the air |
+| `CVCUE_DETECTED_AP_LIMIT` | `5000` | Maximum number of detected APs to fetch |
+| `CVCUE_FETCH_DEVICE_LOGS` | `true` | Follow device logs |
+| `CVCUE_FETCH_EVENTS` | `true` | Follow CV-CUE events |
+| `CVCUE_FETCH_HEALTH` | `true` | Fetch network health and connectivity statistics |
+| `CVCUE_EVENT_LOG` | none | JSON Lines file to append device logs and events to |
 
-`CVCUE_KEY_VALUE` と `CVCUE_PASSWORD` は、`_FILE` を付けた変数で別ファイルから読むこともできる。
+`CVCUE_KEY_VALUE` and `CVCUE_PASSWORD` can also be read from a file by adding `_FILE` to the variable name.
 
-## Prometheus の設定
+## Prometheus configuration
 
 ```yaml
 scrape_configs:
@@ -172,226 +204,227 @@ scrape_configs:
       - targets: ["exporter-host:9910"]
 ```
 
-target は exporter 1 台だけでよい。
-AP が増えても target は増えず、ラベル違いの系列が増える。
+One target (the exporter) is enough.
+Adding APs does not add targets; it adds series with different labels.
 
-## メトリクス
+## Metrics
 
-ラベルは、AP 単位が `ap`, `location`、無線単位が `ap`, `location`, `radio`, `band`（`2.4GHz` / `5GHz` / `6GHz`）。
-`location` は「Hall A/1F」のようなロケーションのパス。
+Per-AP metrics have the labels `ap` and `location`.
+Per-radio metrics have `ap`, `location`, `radio` and `band` (`2.4GHz` / `5GHz` / `6GHz`).
+`location` is the location path, such as `Hall A/1F`.
 
-AP の状態
+AP status
 
-| 名前 | 内容 |
+| Name | Description |
 |---|---|
-| `cvcue_ap_info` | 常に 1。`mac`, `model`, `ip`, `version`, `mode`, `template`, `group` ラベル付き |
-| `cvcue_ap_up` | active なら 1 |
-| `cvcue_ap_status_info` | 状態の詳細（`state`, `connection`, `config`, `config_push`, `upgrade`, `firmware_compliance`） |
-| `cvcue_ap_clients` | 接続クライアント数 |
-| `cvcue_ap_up_since_timestamp_seconds` / `cvcue_ap_boot_timestamp_seconds` | 起動した時刻 |
-| `cvcue_ap_last_crash_timestamp_seconds` | 最後にクラッシュした時刻 |
-| `cvcue_ap_last_reboot_info` | 最後の再起動の理由（CV-CUE のコード。`reason_id`, `severity`, `subcategory`） |
-| `cvcue_ap_upgrade_progress_percent` | アップグレードの進み具合 |
-| `cvcue_ap_cpu_utilization_percent` / `cvcue_ap_memory_utilization_percent` | CPU / メモリ使用率（`stat` = min / avg / max / last_avg） |
-| `cvcue_ap_low_power_supply` | 給電が足りなければ 1 |
-| `cvcue_ap_power_info` | 給電元（`source`） |
-| `cvcue_ap_mesh_enabled` / `cvcue_ap_fail_safe_mode` | メッシュ有効 / フェイルセーフ動作中なら 1 |
-| `cvcue_ap_tunnels_down` | トンネルのどれかが落ちていれば 1 |
-| `cvcue_ap_cip_tunnel_up` | Cloud Integration Point へのトンネルがつながっていれば 1 |
-| `cvcue_ap_missing_vlans_detected` | 上流に無い VLAN を検出したら 1 |
-| `cvcue_ap_monitored_vlans` / `cvcue_ap_vlans` | 監視している VLAN 数 / 見えている VLAN 数 |
-| `cvcue_ap_troubleshooting` / `cvcue_ap_marked_for_replacement` | トラブルシュート中 / 交換予定なら 1 |
-| `cvcue_ap_quarantine_info` | WIPS の隔離状態（`status`） |
+| `cvcue_ap_info` | Always 1, with `mac`, `model`, `ip`, `version`, `mode`, `template` and `group` labels |
+| `cvcue_ap_up` | 1 if the AP is active |
+| `cvcue_ap_status_info` | Detailed state (`state`, `connection`, `config`, `config_push`, `upgrade`, `firmware_compliance`) |
+| `cvcue_ap_clients` | Connected clients |
+| `cvcue_ap_up_since_timestamp_seconds` / `cvcue_ap_boot_timestamp_seconds` | When the AP came up |
+| `cvcue_ap_last_crash_timestamp_seconds` | When the AP last crashed |
+| `cvcue_ap_last_reboot_info` | Reason for the last reboot (CV-CUE codes: `reason_id`, `severity`, `subcategory`) |
+| `cvcue_ap_upgrade_progress_percent` | Firmware upgrade progress |
+| `cvcue_ap_cpu_utilization_percent` / `cvcue_ap_memory_utilization_percent` | CPU / memory utilization (`stat` = min / avg / max / last_avg) |
+| `cvcue_ap_low_power_supply` | 1 if the AP is underpowered |
+| `cvcue_ap_power_info` | Power source (`source`) |
+| `cvcue_ap_mesh_enabled` / `cvcue_ap_fail_safe_mode` | 1 if mesh is enabled / the AP runs in fail-safe mode |
+| `cvcue_ap_tunnels_down` | 1 if any tunnel is down |
+| `cvcue_ap_cip_tunnel_up` | 1 if the tunnel to the Cloud Integration Point is up |
+| `cvcue_ap_missing_vlans_detected` | 1 if VLANs missing upstream were detected |
+| `cvcue_ap_monitored_vlans` / `cvcue_ap_vlans` | Monitored VLANs / VLANs seen |
+| `cvcue_ap_troubleshooting` / `cvcue_ap_marked_for_replacement` | 1 if the AP is being troubleshot / marked for replacement |
+| `cvcue_ap_quarantine_info` | WIPS quarantine status (`status`) |
 
-有線インターフェース（ラベルに `port` を追加）
+Wired interfaces (adds a `port` label)
 
-| 名前 | 内容 |
+| Name | Description |
 |---|---|
-| `cvcue_ap_lldp_neighbor_info` | 上流スイッチ（`switch`, `switch_port`, `switch_vendor`, `switch_chassis_id`, `poe_port`, `primary`） |
-| `cvcue_ap_port_ip_info` | ゲートウェイ・DHCP サーバ・DNS（`gateway`, `dhcp_server`, `dns`） |
-| `cvcue_ap_port_link_status` / `cvcue_ap_port_link_speed` | リンクの状態コード / 速度（報告どおり） |
-| `cvcue_ap_port_poe_power` | PoE 電力（`kind` = requested / negotiated、報告どおり） |
-| `cvcue_ap_port_native_vlan` / `cvcue_ap_port_comm_vlan` | ネイティブ VLAN / CV-CUE と通信する VLAN |
+| `cvcue_ap_lldp_neighbor_info` | Upstream switch (`switch`, `switch_port`, `switch_vendor`, `switch_chassis_id`, `poe_port`, `primary`) |
+| `cvcue_ap_port_ip_info` | Gateway, DHCP server and DNS (`gateway`, `dhcp_server`, `dns`) |
+| `cvcue_ap_port_link_status` / `cvcue_ap_port_link_speed` | Link status code / link speed (as reported) |
+| `cvcue_ap_port_poe_power` | PoE power (`kind` = requested / negotiated, as reported) |
+| `cvcue_ap_port_native_vlan` / `cvcue_ap_port_comm_vlan` | Native VLAN / VLAN used to talk to CV-CUE |
 
-無線（ラベル: `ap`, `location`, `radio`, `band`）
+Radios (labels: `ap`, `location`, `radio`, `band`)
 
-| 名前 | 内容 |
+| Name | Description |
 |---|---|
-| `cvcue_radio_info` | 設定のモード（`tx_power_mode`, `channel_selection_mode`, `channel_width`, `multi_function`） |
-| `cvcue_radio_up` / `cvcue_radio_enabled` / `cvcue_radio_ap_mode` | 動作中 / 設定で有効 / AP モードなら 1 |
-| `cvcue_radio_clients` | 接続クライアント数 |
-| `cvcue_radio_channel` | チャネル番号 |
-| `cvcue_radio_channel_punctured` | パンクチャリング中なら 1 |
-| `cvcue_radio_tx_power_dbm` / `cvcue_radio_noise_floor_dbm` | 送信出力 / ノイズフロア |
-| `cvcue_radio_worst_client_rssi_dbm` | いちばん弱いクライアントの RSSI |
-| `cvcue_radio_channel_utilization_percent` | チャネル利用率（`type` = total / self_tx / self_rx / obss / non_wifi） |
-| `cvcue_radio_rf_utilization_percent` / `cvcue_radio_retry_rate_percent` | RF 利用率 / 再送率 |
-| `cvcue_radio_usage_kilobytes` | 通信量（`direction` = upstream / downstream） |
+| `cvcue_radio_info` | Configured modes (`tx_power_mode`, `channel_selection_mode`, `channel_width`, `multi_function`) |
+| `cvcue_radio_up` / `cvcue_radio_enabled` / `cvcue_radio_ap_mode` | 1 if the radio is operating / enabled in the configuration / in AP mode |
+| `cvcue_radio_clients` | Connected clients |
+| `cvcue_radio_channel` | Channel number |
+| `cvcue_radio_channel_punctured` | 1 if puncturing is active |
+| `cvcue_radio_tx_power_dbm` / `cvcue_radio_noise_floor_dbm` | Transmit power / noise floor |
+| `cvcue_radio_worst_client_rssi_dbm` | RSSI of the weakest client |
+| `cvcue_radio_channel_utilization_percent` | Channel utilization (`type` = total / self_tx / self_rx / obss / non_wifi) |
+| `cvcue_radio_rf_utilization_percent` / `cvcue_radio_retry_rate_percent` | RF utilization / retry rate |
+| `cvcue_radio_usage_kilobytes` | Traffic (`direction` = upstream / downstream) |
 
-SSID
+SSIDs
 
-| 名前 | 内容 |
+| Name | Description |
 |---|---|
-| `cvcue_ssid_up` / `cvcue_ssid_clients` | 無線ごとの SSID の状態 / 接続数（`ssid` ラベルを追加） |
-| `cvcue_wlan_info` | SSID プロファイル（`ssid`, `profile_id`, `security`, `guest`） |
-| `cvcue_wlan_clients` / `cvcue_wlan_radios` | SSID ごとの接続数 / 無線の数（`band`） |
-| `cvcue_wlan_mlo_clients` / `cvcue_wlan_aps` | MLO の接続数 / その SSID を出している AP の数 |
-| `cvcue_wlan_usage` | SSID ごとの通信量（`direction`、報告どおり） |
+| `cvcue_ssid_up` / `cvcue_ssid_clients` | SSID state / clients per radio (adds an `ssid` label) |
+| `cvcue_wlan_info` | SSID profile (`ssid`, `profile_id`, `security`, `guest`) |
+| `cvcue_wlan_clients` / `cvcue_wlan_radios` | Clients / radios per SSID (`band`) |
+| `cvcue_wlan_mlo_clients` / `cvcue_wlan_aps` | MLO clients / APs broadcasting the SSID |
+| `cvcue_wlan_usage` | Traffic per SSID (`direction`, as reported) |
 
-クライアントの集計（クライアント一覧から。ラベル: `ap`, `location`, `band`）
+Client aggregates (from the client list; labels: `ap`, `location`, `band`)
 
-| 名前 | 内容 |
+| Name | Description |
 |---|---|
-| `cvcue_client_list_radio_clients` | AP・バンドごとの接続数 |
-| `cvcue_radio_client_signal_dbm` / `cvcue_radio_client_snr_db` | 信号強度 / SNR（`stat` = avg / min） |
-| `cvcue_radio_clients_by_signal` | 信号強度別の台数（`signal` = good ≥ -67 / fair ≥ -75 / weak ≥ -80 / poor） |
-| `cvcue_radio_client_retry_rate_percent` | 再送率の平均 |
-| `cvcue_radio_client_data_rate` | データレートの平均（`direction` = uplink / downlink、報告どおり） |
-| `cvcue_radio_sticky_clients` / `cvcue_radio_poor_coverage_clients` / `cvcue_radio_misbehaving_clients` | スティッキー / カバレッジ不足 / 振る舞いのおかしい端末の数 |
-| `cvcue_client_list_ssid_clients` / `cvcue_client_list_ssid_usage` | AP・バンド・SSID ごとの接続数 / 通信量 |
-| `cvcue_clients_by_vlan` / `cvcue_clients_by_os` / `cvcue_clients_by_group` / `cvcue_clients_by_band_capability` | SSID・VLAN / OS / WIPS の分類 / 対応バンド別の台数 |
-| `cvcue_clients` | 接続中のクライアント数 |
+| `cvcue_client_list_radio_clients` | Clients per AP and band |
+| `cvcue_radio_client_signal_dbm` / `cvcue_radio_client_snr_db` | Signal strength / SNR (`stat` = avg / min) |
+| `cvcue_radio_clients_by_signal` | Clients by signal strength (`signal` = good ≥ -67 / fair ≥ -75 / weak ≥ -80 / poor) |
+| `cvcue_radio_client_retry_rate_percent` | Average retry rate |
+| `cvcue_radio_client_data_rate` | Average data rate (`direction` = uplink / downlink, as reported) |
+| `cvcue_radio_sticky_clients` / `cvcue_radio_poor_coverage_clients` / `cvcue_radio_misbehaving_clients` | Sticky / poor-coverage / misbehaving clients |
+| `cvcue_client_list_ssid_clients` / `cvcue_client_list_ssid_usage` | Clients / traffic per AP, band and SSID |
+| `cvcue_clients_by_vlan` / `cvcue_clients_by_os` / `cvcue_clients_by_group` / `cvcue_clients_by_band_capability` | Clients by SSID and VLAN / OS / WIPS category / supported bands |
+| `cvcue_clients` | Connected clients in total |
 
-周囲の AP（電波で見えているもの）
+Nearby APs (seen over the air)
 
-| 名前 | 内容 |
+| Name | Description |
 |---|---|
-| `cvcue_detected_aps` | 分類別の AP 数（`group` = authorized / external / rogue / uncategorized） |
-| `cvcue_detected_radios` | 分類・バンド・チャネル別の無線の数（同じチャネルにどれだけいるか） |
+| `cvcue_detected_aps` | APs by category (`group` = authorized / external / rogue / uncategorized) |
+| `cvcue_detected_radios` | Radios by category, band and channel (how crowded each channel is) |
 
-ネットワークヘルス（ラベル: `location`, `category`）
+Network health (labels: `location`, `category`)
 
-| 名前 | 内容 |
+| Name | Description |
 |---|---|
-| `cvcue_network_health_success_percent` | 直近 1 時間の成功率（`category` = connectivity / performance / applicationExperience / infrastructure / wips） |
-| `cvcue_network_health_success` / `cvcue_network_health_total` | 成功数 / 全体数 |
-| `cvcue_network_health_detail` | 内訳（`field` = association / authentication / dhcp / dns / lowCoverage / highRetryRate / rogue など） |
-| `cvcue_client_connectivity_successes` / `cvcue_client_connectivity_failures_total_count` | 接続の成功数 / 失敗数 |
-| `cvcue_client_connectivity_failures` | 失敗の理由別の数（`reason`） |
-| `cvcue_client_connectivity_warnings` | 警告付きで成功した数（`warning`） |
+| `cvcue_network_health_success_percent` | Success rate over the last hour (`category` = connectivity / performance / applicationExperience / infrastructure / wips) |
+| `cvcue_network_health_success` / `cvcue_network_health_total` | Successes / total |
+| `cvcue_network_health_detail` | Breakdown (`field` = association / authentication / dhcp / dns / lowCoverage / highRetryRate / rogue and so on) |
+| `cvcue_client_connectivity_successes` / `cvcue_client_connectivity_failures_total_count` | Successful / failed connections |
+| `cvcue_client_connectivity_failures` | Failures by reason (`reason`) |
+| `cvcue_client_connectivity_warnings` | Connections that succeeded with a warning (`warning`) |
 
-イベント
+Events
 
-| 名前 | 内容 |
+| Name | Description |
 |---|---|
-| `cvcue_ap_events_total` | デバイスログの件数（`ap`, `level`, `event`） |
-| `cvcue_ap_last_event_timestamp_seconds` | 種類ごとの最後のデバイスログの時刻 |
-| `cvcue_events_total` | CV-CUE のイベントの件数（`type`, `subtype`, `severity`） |
-| `cvcue_last_event_timestamp_seconds` | 種類ごとの最後のイベントの時刻 |
+| `cvcue_ap_events_total` | Device log entries (`ap`, `level`, `event`) |
+| `cvcue_ap_last_event_timestamp_seconds` | Time of the last device log entry of each kind |
+| `cvcue_events_total` | CV-CUE events (`type`, `subtype`, `severity`) |
+| `cvcue_last_event_timestamp_seconds` | Time of the last event of each kind |
 
-件数はどれも exporter を起動してからの数。
-起動前に起きたイベントは 0 として始める（イベントログには残す）。
+All counts start when the exporter starts.
+Events from before startup start at 0 (they are still written to the event log).
 
-exporter 自身
+The exporter itself
 
-| 名前 | 内容 |
+| Name | Description |
 |---|---|
-| `cvcue_exporter_last_poll_success` | 直近の取得が成功したら 1 |
-| `cvcue_exporter_last_success_timestamp_seconds` | 最後に成功した時刻 |
-| `cvcue_exporter_last_poll_duration_seconds` | 直近の取得にかかった秒数 |
-| `cvcue_exporter_aps` | 出力中の AP 数 |
-| `cvcue_exporter_polls_total` / `_poll_failures_total` | 取得回数 / 失敗回数 |
-| `cvcue_exporter_logins_total` / `_api_requests_total` | ログイン回数 / API を呼んだ回数 |
-| `cvcue_exporter_api_errors_total` | API ごとの失敗回数（`endpoint` ラベル） |
-| `cvcue_exporter_client_list_truncated` / `_detected_list_truncated` | 一覧が上限で切れたら 1 |
+| `cvcue_exporter_last_poll_success` | 1 if the last poll succeeded |
+| `cvcue_exporter_last_success_timestamp_seconds` | Time of the last successful poll |
+| `cvcue_exporter_last_poll_duration_seconds` | Duration of the last poll in seconds |
+| `cvcue_exporter_aps` | APs currently exported |
+| `cvcue_exporter_polls_total` / `_poll_failures_total` | Polls / failed polls |
+| `cvcue_exporter_logins_total` / `_api_requests_total` | Logins / API requests |
+| `cvcue_exporter_api_errors_total` | Failures per API (`endpoint` label) |
+| `cvcue_exporter_client_list_truncated` / `_detected_list_truncated` | 1 if a list was cut off at its limit |
 
-AP 一覧の取得に失敗したときは、前回のデータをそのまま出し続ける。
-それ以外の API が失敗したときも、その部分は前回の値を使う。
-データが古くなっていないかは `cvcue_exporter_last_success_timestamp_seconds` で確認できる。
+If fetching the AP list fails, the exporter keeps serving the previous data.
+If another API fails, the previous values are used for that part.
+Use `cvcue_exporter_last_success_timestamp_seconds` to check whether the data is stale.
 
-## チャネルの切り替わりを追う
+## Tracking channel changes
 
-- `cvcue_radio_channel` の値の変化。
-  `changes(cvcue_radio_channel[1h])` で、1 時間に何回変わったかが分かる。
-- デバイスログ。
-  CV-CUE がチャネルの変更やレーダー検知をデバイスログに出していれば、`cvcue_ap_events_total` で数えられる。
-  内容はログ（journald）とイベントログ（JSON Lines）に 1 件ずつ残る。
+- Changes in `cvcue_radio_channel`.
+  `changes(cvcue_radio_channel[1h])` shows how many times the channel changed in an hour.
+- Device logs.
+  If CV-CUE writes channel changes or radar detection (DFS) to the device logs, `cvcue_ap_events_total` counts them.
+  Each entry is also written to the log (journald) and the event log (JSON Lines).
 
-イベントログの 1 行はこんな形。
+A line of the event log looks like this:
 
 ```json
 {"source":"devicelog","id":2,"time":"2026-12-09T02:45:44Z","timestamp":1796784344.5,"ap":"hall-01","level":"ERROR","event":"Channel Changed","description":"Radar detected on channel 52, moved to 100","category":null,"type_id":null}
 ```
 
-再起動したときは、イベントログにある id を取得済みとして扱う。
-同じイベントを二重に書くことはない。
+After a restart, IDs already in the event log are treated as seen.
+The same event is never written twice.
 
-## PromQL の例
+## PromQL examples
 
 ```promql
-# AP ごとの接続数
+# Clients per AP
 cvcue_ap_clients
 
-# SSID ごとの接続数
+# Clients per SSID
 sum by (ssid) (cvcue_wlan_clients)
 
-# 落ちている AP
+# APs that are down
 cvcue_ap_up == 0
 
-# 1 時間に 3 回以上チャネルが変わった無線
+# Radios that changed channel 3 or more times in an hour
 changes(cvcue_radio_channel[1h]) >= 3
 
-# 他の BSS との干渉が大きい無線
+# Radios with heavy interference from other BSSs
 cvcue_radio_channel_utilization_percent{type="obss"} > 30
 
-# 同じチャネルにいる外部の AP の数
+# External APs on the same channel
 cvcue_detected_radios{group="external"}
 
-# 電波の弱い端末が多い無線
+# Radios with many clients on a weak signal
 cvcue_radio_clients_by_signal{signal=~"weak|poor"} > 5
 
-# 重大度 HIGH のイベントが増えた
+# New HIGH-severity events
 increase(cvcue_events_total{severity="HIGH"}[10m]) > 0
 ```
 
-## 実機で確かめてほしい点
+## Things to verify on real hardware
 
-フィールド名は CV-CUE の公開 OpenAPI 定義（manageddevices v21 / clients v16 / aps v14 / events v12 / troubleshooting v19 / locations v12 / session v11）に合わせた。
-ただし、次の点は定義から読み取れなかった。
+Field names follow the public CV-CUE OpenAPI definitions (manageddevices v21 / clients v16 / aps v14 / events v12 / troubleshooting v19 / locations v12 / session v11).
+The following points could not be determined from the definitions.
 
-- **AP の CPU / メモリの単位**
-  公開されている LogicMonitor の連携スクリプトが 100 で割っていたので、既定値を 100 にした。
-  UI の値と比べてずれていたら `CVCUE_HEALTH_DIVISOR` を変える（例: そのままの値なら `1`）。
-- **通信量（`usage`）の単位と集計期間**
-  無線の通信量は KB と書かれていた。
-  ただし、累積値か直近の一定期間の値かは書かれていないので、gauge として出している。
-  SSID やクライアントの通信量は単位も書かれていない。
-- **データレート・PoE 電力・リンクの状態コードの単位**：報告どおりに出している。
-- **`channel_width` の値**：CV-CUE のコード（0, 1, ...）のままラベルに入れている。
-- **ページングの `startindex`**
-  件数単位の開始位置として扱っている。
-  既定の 1 ページ 1000 件なら、たいていの環境では 1 ページで収まる。
-- **デバイスログに何が出るか**：チャネル変更やレーダー検知が含まれるかは、実機のログで確認してほしい。
+- **Units of AP CPU / memory**
+  A public LogicMonitor integration script divides these by 100, so the default divisor is 100.
+  If the values differ from the UI, change `CVCUE_HEALTH_DIVISOR` (for example, `1` to use the raw values).
+- **Unit and period of traffic (`usage`)**
+  Radio traffic is documented in KB.
+  The definitions do not say whether it is cumulative or a recent window, so it is exported as a gauge.
+  The unit of SSID and client traffic is not documented.
+- **Units of data rate, PoE power and link status codes**: exported as reported.
+- **`channel_width` values**: the CV-CUE codes (0, 1, ...) are used as label values.
+- **Paging `startindex`**
+  It is treated as an item offset.
+  With the default page size of 1000, most deployments fit in one page.
+- **Contents of device logs**: check the logs of a real deployment to see whether channel changes and radar detection appear.
 
-## モックで試す
+## Testing with the mock API
 
-`dev/mock_cvcue.py` は CV-CUE API の簡単なモック。
+`dev/mock_cvcue.py` is a simple mock of the CV-CUE API.
 
 ```sh
 python3 dev/mock_cvcue.py 18080 &
 CVCUE_BASE_URL=http://127.0.0.1:18080 CVCUE_KEY_ID=KEY-TEST-1 CVCUE_KEY_VALUE=s3cret \
 CVCUE_POLL_INTERVAL=10 CVCUE_PAGE_SIZE=5 CVCUE_EVENT_LOG=/tmp/events.jsonl cargo run --release
 curl -s localhost:9910/metrics
-curl -s -X POST localhost:18080/mock/expire     # セッション切れを起こして再ログインを確認する
+curl -s -X POST localhost:18080/mock/expire     # expire the session to test re-login
 curl -s -X POST localhost:18080/mock/devicelog \
   -d '{"ap":"hall-01","name":"Channel Changed","text":"Radar detected on channel 52"}'
 ```
 
-`cargo test` で単体テストも動く。
+Unit tests run with `cargo test`.
 
-## リリースの手順
+## Releasing
 
-1. `Cargo.toml` の `version` を上げてコミットする。
-2. 同じバージョンのタグを付けて push する。
+1. Bump `version` in `Cargo.toml` and commit.
+2. Push a tag with the same version.
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
-GitHub Actions が amd64 / arm64 の `.deb` と tar.gz を作り、Releases に置く。
-タグと `Cargo.toml` のバージョンが違うときは、ビルドを止める。
+GitHub Actions builds the amd64 / arm64 `.deb`, `.rpm` and tar.gz and publishes them on the Releases page.
+The build stops if the tag does not match the version in `Cargo.toml`.
 
-## ライセンス
+## License
 
 MIT

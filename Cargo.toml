@@ -1,9 +1,10 @@
 [package]
 name = "cvcue-exporter"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Prometheus exporter for Arista CV-CUE (CloudVision Cognitive Unified Edge) Wi-Fi"
 license = "MIT"
+repository = "https://github.com/k22rs028/cvcue-exporter"
 readme = "README.md"
 keywords = ["prometheus", "exporter", "wifi", "arista", "cv-cue"]
 categories = ["command-line-utilities", "network-programming"]
@@ -31,11 +32,44 @@ assets = [
     ["target/release/cvcue-exporter", "usr/bin/", "755"],
     [".env.example", "etc/cvcue-exporter/cvcue-exporter.env", "600"],
     ["README.md", "usr/share/doc/cvcue-exporter/README.md", "644"],
+    ["README.ja.md", "usr/share/doc/cvcue-exporter/README.ja.md", "644"],
     ["LICENSE", "usr/share/doc/cvcue-exporter/LICENSE", "644"],
 ]
 conf-files = ["/etc/cvcue-exporter/cvcue-exporter.env"]
 # 設定ファイルを書く前に起動しても失敗するだけなので、インストール時には有効にしない
 systemd-units = { unit-name = "cvcue-exporter", unit-scripts = "dist", enable = false, start = false }
+
+# .rpm パッケージ（cargo-generate-rpm）
+[package.metadata.generate-rpm]
+summary = "Prometheus exporter for Arista CV-CUE Wi-Fi"
+vendor = "takumikou"
+# 静的リンクなので共有ライブラリの依存は無い
+auto-req = "no"
+assets = [
+    { source = "target/release/cvcue-exporter", dest = "/usr/bin/cvcue-exporter", mode = "755" },
+    { source = ".env.example", dest = "/etc/cvcue-exporter/cvcue-exporter.env", mode = "600", config = "noreplace" },
+    { source = "dist/cvcue-exporter.service", dest = "/usr/lib/systemd/system/cvcue-exporter.service", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/cvcue-exporter/README.md", mode = "644", doc = true },
+    { source = "README.ja.md", dest = "/usr/share/doc/cvcue-exporter/README.ja.md", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/cvcue-exporter/LICENSE", mode = "644", doc = true },
+]
+# インストール時は systemd に読み直させるだけで、有効にはしない（.deb と同じ）
+post_install_script = """
+systemctl daemon-reload >/dev/null 2>&1 || :
+"""
+# 削除するときは止めて無効にする（更新のときは何もしない）
+pre_uninstall_script = """
+if [ "$1" -eq 0 ]; then
+    systemctl --no-reload disable --now cvcue-exporter.service >/dev/null 2>&1 || :
+fi
+"""
+# 更新したときは、動いていれば再起動する
+post_uninstall_script = """
+systemctl daemon-reload >/dev/null 2>&1 || :
+if [ "$1" -ge 1 ]; then
+    systemctl try-restart cvcue-exporter.service >/dev/null 2>&1 || :
+fi
+"""
 
 [profile.release]
 opt-level = "s"
