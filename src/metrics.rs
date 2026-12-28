@@ -9,9 +9,9 @@ use serde_json::Value;
 
 use crate::events::IdTracker;
 use crate::model::{
-    band_from_operating, band_from_protocol, epoch_seconds, ConnectivityStats, DetectedAp,
-    HealthByLocation, LocationRef, ManagedDevice, ManagedWifiRadio, WifiClient, WiredInterface,
-    Wlan,
+    band_from_operating, band_from_protocol, band_from_protocol_and_channel, epoch_seconds,
+    ConnectivityStats, DetectedAp, HealthByLocation, LocationRef, ManagedDevice, ManagedWifiRadio,
+    WifiClient, WiredInterface, Wlan,
 };
 
 // ---------------------------------------------------------------------------
@@ -297,8 +297,23 @@ pub struct ClientAgg {
     pub vlans: BTreeMap<(String, String), f64>,
     pub groups: BTreeMap<String, f64>,
     pub band_capability: BTreeMap<String, f64>,
-    pub total: f64,
+    /// AP に接続しているクライアントの数
+    pub associated: f64,
+    /// WIPS のセンサーが見ているだけで、管理下の AP に接続していないクライアントの数
+    pub unassociated: f64,
     pub truncated: bool,
+}
+
+/// 実機では、値が無いときに信号強度 -5000、再送率 -1、SNR 0 が入っていた。
+/// それらは平均に入れない。
+fn valid_signal(v: Option<f64>) -> Option<f64> {
+    v.filter(|s| (-150.0..0.0).contains(s))
+}
+fn valid_snr(v: Option<f64>) -> Option<f64> {
+    v.filter(|s| *s > 0.0)
+}
+fn valid_non_negative(v: Option<f64>) -> Option<f64> {
+    v.filter(|s| *s >= 0.0)
 }
 
 fn lower_or(v: &Option<String>, default: &str) -> String {
@@ -317,36 +332,43 @@ pub fn aggregate_clients(
         if c.active_status == Some(false) || c.active == Some(false) {
             continue;
         }
-        let Some(r) = &c.radio else { continue };
-        let (ap, location) = r
-            .assoc_managed_device_box_id
-            .and_then(|b| by_box.get(&b).cloned())
-            .unwrap_or_else(|| {
-                (
-                    r.associated_ap_name.clone().unwrap_or_default(),
-                    String::new(),
-                )
-            });
-        let band = r
-            .protocol
-            .as_deref()
-            .and_then(band_from_protocol)
-            .unwrap_or_default();
-        agg.total += 1.0;
+        // 分類と対応バンドは、接続していない端末（WIPS が見ているだけ）も含めて数える
+        *agg.groups.entry(lower_or(&c.group, "unknown")).or_default() += 1.0;
+        *agg.band_capability
+            .entry(lower_or(&c.band_capability, "unknown"))
+            .or_default() += 1.0;
+
+        // ここから下は、管理下の AP に接続しているクライアントだけ
+        let assoc = c.radio.as_ref().and_then(|r| {
+            if let Some(ap) = r.assoc_managed_device_box_id.and_then(|b| by_box.get(&b)) {
+                return Some(ap.clone());
+            }
+            r.associated_ap_name
+                .clone()
+                .filter(|n| !n.is_empty())
+                .map(|n| (n, String::new()))
+        });
+        let (Some(r), Some((ap, location))) = (&c.radio, assoc) else {
+            agg.unassociated += 1.0;
+            continue;
+        };
+        agg.associated += 1.0;
+        let band = band_from_protocol_and_channel(r.protocol.as_deref(), r.channel);
 
         let rc = agg
             .radios
             .entry((ap.clone(), location.clone(), band.clone()))
             .or_default();
         rc.count += 1.0;
-        rc.signal.add(r.signal_strength);
-        if let Some(s) = r.signal_strength {
+        let signal = valid_signal(r.signal_strength);
+        rc.signal.add(signal);
+        if let Some(s) = signal {
             rc.buckets[signal_bucket(s)] += 1.0;
         }
-        rc.snr.add(c.snr);
-        rc.retry.add(r.retry_rate);
-        rc.up_rate.add(r.uplink_data_rate);
-        rc.down_rate.add(r.downlink_data_rate);
+        rc.snr.add(valid_snr(c.snr));
+        rc.retry.add(valid_non_negative(r.retry_rate));
+        rc.up_rate.add(valid_non_negative(r.uplink_data_rate));
+        rc.down_rate.add(valid_non_negative(r.downlink_data_rate));
         if c.sticky == Some(true) {
             rc.sticky += 1.0;
         }
@@ -377,10 +399,6 @@ pub fn aggregate_clients(
                     .unwrap_or_else(|| "unknown".into()),
             )
             .or_default() += 1.0;
-        *agg.groups.entry(lower_or(&c.group, "unknown")).or_default() += 1.0;
-        *agg.band_capability
-            .entry(lower_or(&c.band_capability, "unknown"))
-            .or_default() += 1.0;
     }
     agg
 }
@@ -407,11 +425,7 @@ pub fn aggregate_detected(aps: &[DetectedAp]) -> DetectedAgg {
             if r.active == Some(false) {
                 continue;
             }
-            let band = r
-                .protocol
-                .as_deref()
-                .and_then(band_from_protocol)
-                .unwrap_or_default();
+            let band = band_from_protocol_and_channel(r.protocol.as_deref(), r.channel);
             let channel = r.channel.map(|c| format!("{c}")).unwrap_or_default();
             *agg.radios
                 .entry((group.clone(), band, channel))
@@ -849,6 +863,10 @@ fn render_ap(m: &mut Builder, e: &ApEntry, health_divisor: f64) {
 }
 
 fn render_radio(m: &mut Builder, r: &RadioRow) {
+    // バンドが分からずチャネルも 0 の無線（C-460 のスキャン専用の無線など）は出さない
+    if r.band.is_empty() && r.channel.unwrap_or(0.0) == 0.0 {
+        return;
+    }
     let l = [
         ("ap", r.ap.as_str()),
         ("location", r.location.as_str()),
@@ -915,15 +933,16 @@ fn render_radio(m: &mut Builder, r: &RadioRow) {
     );
     m.gauge(
         "cvcue_radio_worst_client_rssi_dbm",
-        "RSSI of the weakest associated client in dBm.",
+        "RSSI of the weakest associated client in dBm (only while clients are associated).",
         &l,
-        r.worst_client_rssi,
+        r.worst_client_rssi
+            .filter(|_| r.clients.unwrap_or(0.0) > 0.0),
     );
     m.gauge(
         "cvcue_radio_rf_utilization_percent",
-        "RF utilization in percent.",
+        "RF utilization in percent (the API reports it multiplied by 100).",
         &l,
-        r.rf_utilization,
+        r.rf_utilization.map(|v| v / 100.0),
     );
     m.gauge(
         "cvcue_radio_retry_rate_percent",
@@ -952,13 +971,15 @@ fn render_radio(m: &mut Builder, r: &RadioRow) {
 fn render_wlans(m: &mut Builder, wlans: &[Wlan]) {
     for w in wlans {
         let ssid = s(&w.ssid);
-        let l = [("ssid", ssid)];
+        // 同じ名前の SSID が別のプロファイルで複数あるので、profile_id で区別する
+        let profile = opt_id(w.ssid_profile_id);
+        let l = [("ssid", ssid), ("profile_id", profile.as_str())];
         m.gauge(
             "cvcue_wlan_info",
             "SSID profile (value is always 1).",
             &[
                 ("ssid", ssid),
-                ("profile_id", &opt_id(w.ssid_profile_id)),
+                ("profile_id", profile.as_str()),
                 ("security", s(&w.security_type)),
                 (
                     "guest",
@@ -976,7 +997,7 @@ fn render_wlans(m: &mut Builder, wlans: &[Wlan]) {
             ("5GHz", w.number_of_a_clients, w.number_of_a_radios),
             ("6GHz", w.number_of_6ghz_clients, w.number_of_6ghz_radios),
         ] {
-            let lb = [("ssid", ssid), ("band", band)];
+            let lb = [l[0], l[1], ("band", band)];
             m.gauge(
                 "cvcue_wlan_clients",
                 "Clients on the SSID by band.",
@@ -1009,7 +1030,7 @@ fn render_wlans(m: &mut Builder, wlans: &[Wlan]) {
             m.gauge(
                 "cvcue_wlan_usage",
                 "Data usage of the SSID as reported by CV-CUE.",
-                &[("ssid", ssid), ("direction", dir)],
+                &[l[0], l[1], ("direction", dir)],
                 v,
             );
         }
@@ -1141,12 +1162,17 @@ fn render_clients(m: &mut Builder, agg: &ClientAgg) {
             Some(*n),
         );
     }
-    m.gauge(
-        "cvcue_clients",
-        "Active clients in the client list.",
-        &[],
-        Some(agg.total),
-    );
+    for (state, n) in [
+        ("associated", agg.associated),
+        ("unassociated", agg.unassociated),
+    ] {
+        m.gauge(
+            "cvcue_clients",
+            "Active clients in the client list (associated to a managed AP, or only seen by WIPS).",
+            &[("state", state)],
+            Some(n),
+        );
+    }
     m.gauge(
         "cvcue_exporter_client_list_truncated",
         "1 if the client list reached CVCUE_CLIENT_LIMIT, so client counts may be too low.",
@@ -1484,14 +1510,41 @@ mod tests {
             }),
             ..Default::default()
         };
+        // WIPS が見ているだけの端末（実機の値をまねる）
+        let unassoc = WifiClient {
+            snr: Some(0.0),
+            group: Some("UNCATEGORIZED".into()),
+            radio: Some(ClientRadio {
+                signal_strength: Some(-5000.0),
+                protocol: Some("BG".into()),
+                retry_rate: Some(-1.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut bad = c(-65.0, "A", "event");
+        bad.radio.as_mut().unwrap().signal_strength = Some(-5000.0);
+        bad.radio.as_mut().unwrap().retry_rate = Some(-1.0);
         let agg = aggregate_clients(
             &[
                 c(-60.0, "A", "event"),
                 c(-82.0, "A", "event"),
                 c(-70.0, "BG", "staff"),
+                unassoc,
             ],
             &by_box,
         );
+        assert_eq!(agg.associated, 3.0);
+        assert_eq!(agg.unassociated, 1.0);
+        assert_eq!(agg.groups["uncategorized"], 1.0);
+        assert!(!agg.radios.keys().any(|k| k.0.is_empty()));
+        // 値が無い印（-5000、-1）は平均に入れない
+        let agg2 = aggregate_clients(&[bad], &by_box);
+        let r = &agg2.radios[&("ap1".to_string(), "Hall".to_string(), "5GHz".to_string())];
+        assert_eq!(r.count, 1.0);
+        assert_eq!(r.signal.avg(), None);
+        assert_eq!(r.retry.avg(), None);
+        assert_eq!(r.buckets, [0.0; 4]);
         let r5 = &agg.radios[&("ap1".to_string(), "Hall".to_string(), "5GHz".to_string())];
         assert_eq!(r5.count, 2.0);
         assert_eq!(r5.buckets, [1.0, 0.0, 0.0, 1.0]);
@@ -1520,6 +1573,21 @@ mod tests {
         assert_eq!(
             d.radios[&("external".to_string(), "5GHz".to_string(), "36".to_string())],
             2.0
+        );
+
+        // protocol が BG でもチャネル 108 なら 5GHz
+        let det: Vec<DetectedAp> = serde_json::from_str(
+            r#"[{"group":"EXTERNAL","radios":[{"channel":108,"protocol":"BG"}]}]"#,
+        )
+        .unwrap();
+        let d = aggregate_detected(&det);
+        assert_eq!(
+            d.radios[&(
+                "external".to_string(),
+                "5GHz".to_string(),
+                "108".to_string()
+            )],
+            1.0
         );
     }
 }

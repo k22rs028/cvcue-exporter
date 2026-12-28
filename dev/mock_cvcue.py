@@ -3,8 +3,10 @@
 POST /mock/expire invalidates all sessions to simulate an idle timeout.
 """
 import json
+import os
 import secrets
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -216,7 +218,12 @@ class Handler(BaseHTTPRequestHandler):
             ev = sorted(EVENTS, key=lambda d: d["id"], reverse=True)
             return self.send_json(200, {"eventList": ev[start:start + size], "totalCount": len(ev)})
         if u.path == "/wifi/api/troubleshooting/networkhealth":
-            assert int(q["totime"]) > 10**15  # microseconds
+            # 実機はミリ秒で解釈する。MOCK_HEALTH_UNIT=s で秒として解釈させられる
+            per_sec = 1 if os.environ.get("MOCK_HEALTH_UNIT") == "s" else 1000
+            if int(q["fromtime"]) > time.time() * per_sec:
+                return self.send_json(400, {"status": 400, "errors": [{
+                    "errorCode": "ERROR_CODE_INVALID_INPUT_START_TIME_GREATER_THAN_CURRENT_TIME",
+                    "message": "Invalid input, start time can not be greater than current time."}]})
             return self.send_json(200, HEALTH)
         if u.path == "/wifi/api/troubleshooting/clients/connectivitystats":
             return self.send_json(200, CONNECTIVITY)

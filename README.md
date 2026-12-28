@@ -248,6 +248,8 @@ Wired interfaces (adds a `port` label)
 
 Radios (labels: `ap`, `location`, `radio`, `band`)
 
+Radios with no band and channel 0, such as the dedicated scanning radio of the C-460, are not exported.
+
 | Name | Description |
 |---|---|
 | `cvcue_radio_info` | Configured modes (`tx_power_mode`, `channel_selection_mode`, `channel_width`, `multi_function`) |
@@ -271,7 +273,13 @@ SSIDs
 | `cvcue_wlan_mlo_clients` / `cvcue_wlan_aps` | MLO clients / APs broadcasting the SSID |
 | `cvcue_wlan_usage` | Traffic per SSID (`direction`, as reported) |
 
+All `cvcue_wlan_*` metrics have both `ssid` and `profile_id` labels, because the same SSID name can exist in several profiles.
+
 Client aggregates (from the client list; labels: `ap`, `location`, `band`)
+
+The client list also contains clients that are only seen by WIPS and not associated to a managed AP.
+Only associated clients are aggregated per AP, band and SSID.
+Values that CV-CUE uses for "not available" (signal -5000, retry rate -1, SNR 0) are left out of the averages.
 
 | Name | Description |
 |---|---|
@@ -282,8 +290,9 @@ Client aggregates (from the client list; labels: `ap`, `location`, `band`)
 | `cvcue_radio_client_data_rate` | Average data rate (`direction` = uplink / downlink, as reported) |
 | `cvcue_radio_sticky_clients` / `cvcue_radio_poor_coverage_clients` / `cvcue_radio_misbehaving_clients` | Sticky / poor-coverage / misbehaving clients |
 | `cvcue_client_list_ssid_clients` / `cvcue_client_list_ssid_usage` | Clients / traffic per AP, band and SSID |
-| `cvcue_clients_by_vlan` / `cvcue_clients_by_os` / `cvcue_clients_by_group` / `cvcue_clients_by_band_capability` | Clients by SSID and VLAN / OS / WIPS category / supported bands |
-| `cvcue_clients` | Connected clients in total |
+| `cvcue_clients_by_vlan` / `cvcue_clients_by_os` | Associated clients by SSID and VLAN / OS |
+| `cvcue_clients_by_group` / `cvcue_clients_by_band_capability` | All clients, including unassociated ones, by WIPS category / supported bands |
+| `cvcue_clients` | Clients in total (`state` = associated / unassociated) |
 
 Nearby APs (seen over the air)
 
@@ -337,7 +346,8 @@ Use `cvcue_exporter_last_success_timestamp_seconds` to check whether the data is
 - Changes in `cvcue_radio_channel`.
   `changes(cvcue_radio_channel[1h])` shows how many times the channel changed in an hour.
 - Device logs.
-  If CV-CUE writes channel changes or radar detection (DFS) to the device logs, `cvcue_ap_events_total` counts them.
+  CV-CUE writes `Channel change detected` and `Channel Selection` to the device logs, so `cvcue_ap_events_total` counts them.
+  `increase(cvcue_ap_events_total{event="Channel change detected"}[1h])` shows the changes per AP.
   Each entry is also written to the log (journald) and the event log (JSON Lines).
 
 A line of the event log looks like this:
@@ -384,6 +394,7 @@ The following points could not be determined from the definitions.
 
 - **Units of AP CPU / memory**
   A public LogicMonitor integration script divides these by 100, so the default divisor is 100.
+  On a C-460, this gave plausible values (CPU a few percent, memory 20 to 35 percent).
   If the values differ from the UI, change `CVCUE_HEALTH_DIVISOR` (for example, `1` to use the raw values).
 - **Unit and period of traffic (`usage`)**
   Radio traffic is documented in KB.
@@ -394,7 +405,7 @@ The following points could not be determined from the definitions.
 - **Paging `startindex`**
   It is treated as an item offset.
   With the default page size of 1000, most deployments fit in one page.
-- **Contents of device logs**: check the logs of a real deployment to see whether channel changes and radar detection appear.
+- **Radar detection (DFS) in device logs**: channel changes appear, but it is not yet confirmed how radar detection is reported.
 
 ## Testing with the mock API
 

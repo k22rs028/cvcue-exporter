@@ -247,6 +247,8 @@ AP の状態
 
 無線（ラベル: `ap`, `location`, `radio`, `band`）
 
+バンドが分からずチャネルも 0 の無線（C-460 のスキャン専用の無線など）は出さない。
+
 | 名前 | 内容 |
 |---|---|
 | `cvcue_radio_info` | 設定のモード（`tx_power_mode`, `channel_selection_mode`, `channel_width`, `multi_function`） |
@@ -270,7 +272,13 @@ SSID
 | `cvcue_wlan_mlo_clients` / `cvcue_wlan_aps` | MLO の接続数 / その SSID を出している AP の数 |
 | `cvcue_wlan_usage` | SSID ごとの通信量（`direction`、報告どおり） |
 
+同じ名前の SSID が別のプロファイルにあることがあるので、`cvcue_wlan_*` には `ssid` と `profile_id` の両方のラベルを付ける。
+
 クライアントの集計（クライアント一覧から。ラベル: `ap`, `location`, `band`）
+
+クライアント一覧には、WIPS が見ているだけで、管理下の AP に接続していない端末も入っている。
+AP・バンド・SSID ごとの集計には、接続している端末だけを使う。
+CV-CUE が「値なし」の意味で入れる値（信号強度 -5000、再送率 -1、SNR 0）は、平均に入れない。
 
 | 名前 | 内容 |
 |---|---|
@@ -281,8 +289,9 @@ SSID
 | `cvcue_radio_client_data_rate` | データレートの平均（`direction` = uplink / downlink、報告どおり） |
 | `cvcue_radio_sticky_clients` / `cvcue_radio_poor_coverage_clients` / `cvcue_radio_misbehaving_clients` | スティッキー / カバレッジ不足 / 振る舞いのおかしい端末の数 |
 | `cvcue_client_list_ssid_clients` / `cvcue_client_list_ssid_usage` | AP・バンド・SSID ごとの接続数 / 通信量 |
-| `cvcue_clients_by_vlan` / `cvcue_clients_by_os` / `cvcue_clients_by_group` / `cvcue_clients_by_band_capability` | SSID・VLAN / OS / WIPS の分類 / 対応バンド別の台数 |
-| `cvcue_clients` | 接続中のクライアント数 |
+| `cvcue_clients_by_vlan` / `cvcue_clients_by_os` | 接続している端末の、SSID・VLAN / OS 別の台数 |
+| `cvcue_clients_by_group` / `cvcue_clients_by_band_capability` | 接続していない端末も含めた、WIPS の分類 / 対応バンド別の台数 |
+| `cvcue_clients` | クライアント数（`state` = associated / unassociated） |
 
 周囲の AP（電波で見えているもの）
 
@@ -336,7 +345,8 @@ AP 一覧の取得に失敗したときは、前回のデータをそのまま�
 - `cvcue_radio_channel` の値の変化。
   `changes(cvcue_radio_channel[1h])` で、1 時間に何回変わったかが分かる。
 - デバイスログ。
-  CV-CUE がチャネルの変更やレーダー検知（DFS）をデバイスログに出していれば、`cvcue_ap_events_total` で数えられる。
+  CV-CUE はデバイスログに `Channel change detected` や `Channel Selection` を出すので、`cvcue_ap_events_total` で数えられる。
+  AP ごとの回数は `increase(cvcue_ap_events_total{event="Channel change detected"}[1h])` で分かる。
   内容はログ（journald）とイベントログ（JSON Lines）に 1 件ずつ残る。
 
 イベントログの 1 行はこんな形。
@@ -383,6 +393,7 @@ increase(cvcue_events_total{severity="HIGH"}[10m]) > 0
 
 - **AP の CPU / メモリの単位**
   公開されている LogicMonitor の連携スクリプトが 100 で割っていたので、既定値を 100 にした。
+  C-460 では、この値でそれらしい数字（CPU は数 %、メモリは 20〜35 %）になった。
   UI の値と比べてずれていたら `CVCUE_HEALTH_DIVISOR` を変える（例: そのままの値なら `1`）。
 - **通信量（`usage`）の単位と集計期間**
   無線の通信量は KB と書かれていた。
@@ -393,7 +404,7 @@ increase(cvcue_events_total{severity="HIGH"}[10m]) > 0
 - **ページングの `startindex`**
   件数単位の開始位置として扱っている。
   既定の 1 ページ 1000 件なら、たいていの環境では 1 ページで収まる。
-- **デバイスログに何が出るか**：チャネル変更やレーダー検知が含まれるかは、実機のログで確認してほしい。
+- **デバイスログでのレーダー検知（DFS）**：チャネル変更は出ることを確認した。レーダー検知がどう出るかはまだ確かめていない。
 
 ## モックで試す
 

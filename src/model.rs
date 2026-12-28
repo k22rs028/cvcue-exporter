@@ -491,6 +491,22 @@ pub fn band_from_protocol(p: &str) -> Option<String> {
     }
 }
 
+/// protocol とチャネルからバンドを決める。
+/// 実機では 5GHz のチャネル（108 など）なのに protocol が BG の AP があったので、
+/// 6GHz 以外はチャネル番号を優先する（1〜14 は 2.4GHz、32 以上は 5GHz）。
+/// protocol が分からないときは、6GHz とチャネルが重なるので決めない。
+pub fn band_from_protocol_and_channel(protocol: Option<&str>, channel: Option<f64>) -> String {
+    match protocol.and_then(band_from_protocol) {
+        Some(b) if b == "6GHz" => b,
+        Some(b) => match channel {
+            Some(c) if (1.0..=14.0).contains(&c) => "2.4GHz".into(),
+            Some(c) if c >= 32.0 => "5GHz".into(),
+            _ => b,
+        },
+        None => String::new(),
+    }
+}
+
 /// エポック秒かミリ秒か分からない値を秒にそろえる。
 pub fn epoch_seconds(v: f64) -> f64 {
     if v > 100_000_000_000.0 {
@@ -560,6 +576,23 @@ mod tests {
         assert_eq!(band_from_operating("BAND_5_GHZ"), "5GHz");
         assert_eq!(band_from_protocol("BG").as_deref(), Some("2.4GHz"));
         assert_eq!(band_from_protocol("SIX").as_deref(), Some("6GHz"));
+        assert_eq!(
+            band_from_protocol_and_channel(Some("BG"), Some(108.0)),
+            "5GHz"
+        );
+        assert_eq!(
+            band_from_protocol_and_channel(Some("BG"), Some(6.0)),
+            "2.4GHz"
+        );
+        assert_eq!(
+            band_from_protocol_and_channel(Some("A"), Some(36.0)),
+            "5GHz"
+        );
+        assert_eq!(
+            band_from_protocol_and_channel(Some("SIX"), Some(5.0)),
+            "6GHz"
+        );
+        assert_eq!(band_from_protocol_and_channel(None, Some(5.0)), "");
         assert_eq!(epoch_seconds(1_700_000_000_000.0), 1_700_000_000.0);
     }
 }

@@ -34,6 +34,26 @@ pub struct Client {
     cookie: Option<String>,
     logins: u64,
     requests: u64,
+    /// networkhealth の時刻の単位（1 秒あたりの数）。HEALTH_TIME_UNITS のどれを使っているか
+    health_unit: usize,
+}
+
+/// networkhealth の fromtime / totime の単位の候補（1 秒あたりの数）。
+/// OpenAPI 定義ではマイクロ秒だが、実機はミリ秒で解釈したので、ミリ秒から試す。
+/// 「開始時刻が現在より後」と言われたら、次の単位に切り替える。
+const HEALTH_TIME_UNITS: [(i64, &str); 3] = [
+    (1_000, "milliseconds"),
+    (1, "seconds"),
+    (1_000_000, "microseconds"),
+];
+
+/// 時刻の単位が合っていないときに CV-CUE が返すエラーコード
+const HEALTH_TIME_ERROR: &str = "START_TIME_GREATER_THAN_CURRENT_TIME";
+
+/// 直近 1 時間の範囲（per_sec は 1 秒あたりの数。ミリ秒なら 1000）
+fn health_range(now_secs: f64, per_sec: i64) -> (i64, i64) {
+    let to = (now_secs * per_sec as f64) as i64;
+    (to - 3_600 * per_sec, to)
 }
 
 fn snippet(s: &str) -> String {
@@ -74,6 +94,7 @@ impl Client {
             cookie: None,
             logins: 0,
             requests: 0,
+            health_unit: 0,
         })
     }
 
@@ -334,17 +355,34 @@ impl Client {
         Ok(page.event_list)
     }
 
-    /// GET /troubleshooting/networkhealth（直近 1 時間。時刻はマイクロ秒）
+    /// GET /troubleshooting/networkhealth（直近 1 時間）
+    ///
+    /// 時刻の単位が環境によって違うかもしれないので、HEALTH_TIME_UNITS を順に試す。
+    /// 通った単位は覚えておき、次からはそれを使う。
     pub async fn network_health(&mut self, now_secs: f64) -> Result<NetworkHealthPage, String> {
-        let to = (now_secs * 1_000_000.0) as i64;
-        let from = to - 3_600 * 1_000_000;
-        let mut q = vec![
-            ("fromtime", from.to_string()),
-            ("totime", to.to_string()),
-            ("pagesize", self.page_size.to_string()),
-        ];
-        q.extend(self.scope_query());
-        self.get_json("troubleshooting/networkhealth", &q).await
+        let mut last_err = String::new();
+        for _ in 0..HEALTH_TIME_UNITS.len() {
+            let (per_sec, name) = HEALTH_TIME_UNITS[self.health_unit];
+            let (from, to) = health_range(now_secs, per_sec);
+            let mut q = vec![
+                ("fromtime", from.to_string()),
+                ("totime", to.to_string()),
+                ("pagesize", self.page_size.to_string()),
+            ];
+            q.extend(self.scope_query());
+            match self.get_json("troubleshooting/networkhealth", &q).await {
+                Err(e) if e.contains(HEALTH_TIME_ERROR) => {
+                    self.health_unit = (self.health_unit + 1) % HEALTH_TIME_UNITS.len();
+                    log_warn!(
+                        "networkhealth rejected the time range in {name}; trying {}",
+                        HEALTH_TIME_UNITS[self.health_unit].1
+                    );
+                    last_err = e;
+                }
+                other => return other,
+            }
+        }
+        Err(last_err)
     }
 
     /// GET /troubleshooting/clients/connectivitystats（接続の成功・失敗の内訳）
@@ -358,5 +396,24 @@ impl Client {
     pub async fn location_paths(&mut self) -> Result<HashMap<i64, String>, String> {
         let tree: LocationTree = self.get_json("locations/tree", &[]).await?;
         Ok(location_paths(tree))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_range_units() {
+        assert_eq!(
+            health_range(1_800_000_000.5, 1),
+            (1_799_996_400, 1_800_000_000)
+        );
+        assert_eq!(
+            health_range(1_800_000_000.5, 1_000),
+            (1_799_996_400_500, 1_800_000_000_500)
+        );
+        // ミリ秒から試す
+        assert_eq!(HEALTH_TIME_UNITS[0].0, 1_000);
     }
 }
