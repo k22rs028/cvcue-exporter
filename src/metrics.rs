@@ -1217,11 +1217,13 @@ fn render_health(m: &mut Builder, rows: &[(String, &HealthByLocation)]) {
                 ("category", category.as_str()),
             ];
             let num = |k: &str| obj.get(k).and_then(Value::as_f64);
+            // 0 件のときも API は 0 % を返すが、「全部失敗」に見えるので出さない
+            let percent = num("successPercent").filter(|_| num("totalCount") != Some(0.0));
             m.gauge(
                 "cvcue_network_health_success_percent",
-                "Network health over the last hour: share of good results by category.",
+                "Network health over the last hour: share of good results by category (absent when there are no results).",
                 &l,
-                num("successPercent"),
+                percent,
             );
             m.gauge(
                 "cvcue_network_health_success",
@@ -1488,6 +1490,26 @@ mod tests {
             m.finish(),
             "# HELP x h\n# TYPE x gauge\nx{a=\"1\"} 1\nx{a=\"2\"} 3.5\n# HELP y h\n# TYPE y gauge\ny 2\n"
         );
+    }
+
+    #[test]
+    fn health_percent_absent_without_results() {
+        let h: HealthByLocation = serde_json::from_str(
+            r#"{"data":{"connectivity":{"successPercent":0,"successCount":0,"totalCount":0},
+                        "wips":{"successPercent":100,"successCount":63,"totalCount":63}}}"#,
+        )
+        .unwrap();
+        let mut m = Builder::default();
+        render_health(&mut m, &[("hall".to_string(), &h)]);
+        let out = m.finish();
+        assert!(!out.contains(
+            "cvcue_network_health_success_percent{location=\"hall\",category=\"connectivity\"}"
+        ));
+        assert!(out.contains(
+            "cvcue_network_health_success_percent{location=\"hall\",category=\"wips\"} 100"
+        ));
+        assert!(out
+            .contains("cvcue_network_health_total{location=\"hall\",category=\"connectivity\"} 0"));
     }
 
     #[test]

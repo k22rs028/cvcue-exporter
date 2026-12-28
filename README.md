@@ -305,7 +305,7 @@ Network health (labels: `location`, `category`)
 
 | Name | Description |
 |---|---|
-| `cvcue_network_health_success_percent` | Success rate over the last hour (`category` = connectivity / performance / applicationExperience / infrastructure / wips) |
+| `cvcue_network_health_success_percent` | Success rate over the last hour (`category` = connectivity / performance / applicationExperience / infrastructure / wips; absent when there are no results) |
 | `cvcue_network_health_success` / `cvcue_network_health_total` | Successes / total |
 | `cvcue_network_health_detail` | Breakdown (`field` = association / authentication / dhcp / dns / lowCoverage / highRetryRate / rogue and so on) |
 | `cvcue_client_connectivity_successes` / `cvcue_client_connectivity_failures_total_count` | Successful / failed connections |

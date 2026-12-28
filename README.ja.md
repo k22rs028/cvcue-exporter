@@ -304,7 +304,7 @@ CV-CUE が「値なし」の意味で入れる値（信号強度 -5000、再送�
 
 | 名前 | 内容 |
 |---|---|
-| `cvcue_network_health_success_percent` | 直近 1 時間の成功率（`category` = connectivity / performance / applicationExperience / infrastructure / wips） |
+| `cvcue_network_health_success_percent` | 直近 1 時間の成功率（`category` = connectivity / performance / applicationExperience / infrastructure / wips。0 件のときは出さない） |
 | `cvcue_network_health_success` / `cvcue_network_health_total` | 成功数 / 全体数 |
 | `cvcue_network_health_detail` | 内訳（`field` = association / authentication / dhcp / dns / lowCoverage / highRetryRate / rogue など） |
 | `cvcue_client_connectivity_successes` / `cvcue_client_connectivity_failures_total_count` | 接続の成功数 / 失敗数 |
